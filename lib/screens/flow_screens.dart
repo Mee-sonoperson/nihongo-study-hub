@@ -107,6 +107,9 @@ class Sound {
           ? UrlSource(path)
           : DeviceFileSource(path));
 
+  /// サーバーから取った録音(バイト列)を再生
+  static Future<void> playBytes(Uint8List bytes) => _play(BytesSource(bytes));
+
   static Future<void> _play(Source src) async {
     await stop();
     final done = Completer<void>();

@@ -14,6 +14,7 @@ import '../app_data.dart';
 import '../helpers.dart';
 import 'assignments_screen.dart';
 import 'flow_screens.dart';
+import 'board_screen.dart';
 import 'notices_screen.dart';
 import 'study_log_sheet.dart';
 
@@ -373,6 +374,8 @@ class LessonDetailScreen extends StatelessWidget {
             // ---- 1課の流れ(シートの steps タブ)----
             LessonProgressCard(l),
             LessonStepsCard(l.id),
+            // ---- クラス掲示板(質問・コメント・録音の共有)----
+            BoardEntryCard(l),
             BigButton(
               text: 'Watch video',
               icon: Icons.play_arrow_rounded,

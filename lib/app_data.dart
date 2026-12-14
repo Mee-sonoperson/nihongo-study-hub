@@ -528,6 +528,8 @@ class AppData extends ChangeNotifier {
   String lastSyncMessage = '';
   String recordUrl = ''; // 学校のサーバー(Apps Script)の URL(シートの admin タブ recordUrl)
   String pin = ''; // ログインの暗証番号
+  String role = 'student'; // 'student' / 'teacher'(受講記録シートの students タブ F 列)
+  String nickname = ''; // クラス掲示板で使う名前
   String syncStatus = ''; // 'saved' / 'saving' / 'offline'
   String lastSavedAt = ''; // 最後にサーバーへ保存できた時刻 "17:12"
   Timer? _syncTimer;
@@ -562,6 +564,8 @@ class AppData extends ChangeNotifier {
     contentUrl = _settingsBox.get('contentUrl', defaultValue: '');
     recordUrl = _settingsBox.get('recordUrl', defaultValue: '');
     pin = _settingsBox.get('pin', defaultValue: '');
+    role = _settingsBox.get('role', defaultValue: 'student');
+    nickname = _settingsBox.get('nickname', defaultValue: '');
 
     _reload();
 
@@ -1355,6 +1359,8 @@ class AppData extends ChangeNotifier {
     pin = pinT;
     userName = '${res['name'] ?? ''}'.isEmpty ? idT : '${res['name']}';
     className = '${res['className'] ?? ''}';
+    role = '${res['role'] ?? 'student'}' == 'teacher' ? 'teacher' : 'student';
+    await _settingsBox.put('role', role);
     await _settingsBox.put('studentId', studentId);
     await _settingsBox.put('pin', pin);
     await _settingsBox.put('userName', userName);
@@ -1390,7 +1396,9 @@ class AppData extends ChangeNotifier {
     pin = '';
     userName = 'Student';
     className = '';
-    for (final k in ['studentId', 'pin', 'userName', 'className']) {
+    role = 'student';
+    nickname = '';
+    for (final k in ['studentId', 'pin', 'userName', 'className', 'role', 'nickname']) {
       await _settingsBox.delete(k);
     }
     syncStatus = '';
@@ -1454,6 +1462,7 @@ class AppData extends ChangeNotifier {
         },
         'noticeRead': notices.where((n) => n.read).map((n) => n.id).toList(),
         'goals': {'daily': dailyGoalMinutes, 'weekly': weeklyGoalDays},
+        'nickname': nickname,
       };
 
   Future<void> _importState(Map st) async {
@@ -1507,6 +1516,8 @@ class AppData extends ChangeNotifier {
       n.read = true;
       await _noticesBox.put(n.id, n.toMap());
     }
+    nickname = '${st['nickname'] ?? ''}';
+    await _settingsBox.put('nickname', nickname);
     final g = st['goals'];
     if (g is Map) {
       dailyGoalMinutes = _int(g['daily']) == 0 ? 30 : _int(g['daily']);
@@ -1583,6 +1594,71 @@ class AppData extends ChangeNotifier {
     }
     await _settingsBox.put('pendingUploads', left);
     return left.isEmpty;
+  }
+
+  // ===========================================================================
+  // クラス掲示板(ログインした履修者だけ。投稿は先生のシートの board タブ)
+  // ===========================================================================
+  Future<void> setNickname(String name) async {
+    nickname = name.trim();
+    await _settingsBox.put('nickname', nickname);
+    notifyListeners();
+  }
+
+  Map<String, dynamic> get _auth =>
+      {'studentId': studentId, 'pin': pin};
+
+  /// その Lesson の投稿(古い順)。つながらなければ null
+  Future<List<Map>?> boardList(String lessonId) async {
+    final res = await _call({..._auth, 'action': 'board_list', 'lessonId': lessonId});
+    if (res == null || res['ok'] != true) return null;
+    return (res['posts'] as List? ?? []).map((e) => Map.of(e as Map)).toList();
+  }
+
+  /// 投稿する。うまくいけば null、だめならエラーの文
+  Future<String?> boardPost({
+    required String lessonId,
+    required String kind, // question / comment / reply / recording
+    String text = '',
+    String parentId = '',
+    String submissionId = '',
+  }) async {
+    if (kind == 'recording') await uploadPendingFiles(); // 録音を先に送っておく
+    final res = await _call({
+      ..._auth,
+      'action': 'board_post',
+      'lessonId': lessonId,
+      'kind': kind,
+      'text': text,
+      'parentId': parentId,
+      'submissionId': submissionId,
+      'nickname': role == 'teacher' ? userName : nickname,
+    });
+    if (res == null) return 'Could not connect. Check your internet.';
+    if (res['ok'] != true) return '${res['error'] ?? 'Could not post'}';
+    return null;
+  }
+
+  Future<bool> boardHide(String postId) async {
+    final res = await _call({..._auth, 'action': 'board_hide', 'postId': postId});
+    return res != null && res['ok'] == true;
+  }
+
+  final _boardAudio = <String, Map<String, dynamic>>{};
+
+  /// 共有された録音を取る({bytes, fileName})
+  Future<Map<String, dynamic>?> boardAudio(String postId) async {
+    final cached = _boardAudio[postId];
+    if (cached != null) return cached;
+    final res = await _call({..._auth, 'action': 'board_audio', 'postId': postId},
+        timeout: const Duration(minutes: 2));
+    if (res == null || res['ok'] != true) return null;
+    final v = {
+      'bytes': base64Decode('${res['data']}'),
+      'fileName': '${res['fileName'] ?? ''}',
+    };
+    _boardAudio[postId] = v;
+    return v;
   }
 
   /// まとめたポートフォリオ(1つのファイル)を先生のドライブにも保存する
