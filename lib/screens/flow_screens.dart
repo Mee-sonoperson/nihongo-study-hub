@@ -36,6 +36,10 @@ IconData stepIcon(String type) {
   switch (type) {
     case 'listen':
       return Icons.hearing_rounded;
+    case 'practice':
+      return Icons.style_rounded;
+    case 'wordtest':
+      return Icons.quiz_rounded;
     case 'video':
       return Icons.play_circle_outline_rounded;
     case 'grammar':
@@ -56,6 +60,10 @@ String stepTypeLabel(String type) {
   switch (type) {
     case 'listen':
       return 'Listen';
+    case 'practice':
+      return 'Word practice';
+    case 'wordtest':
+      return 'Word test';
     case 'video':
       return 'Video';
     case 'grammar':
@@ -361,6 +369,12 @@ class StepScreen extends StatelessWidget {
       case 'listen':
         body = _ListenStep(step);
         break;
+      case 'practice':
+        body = _PracticeStep(step);
+        break;
+      case 'wordtest':
+        body = _WordTestStep(step);
+        break;
       case 'video':
         body = _VideoStep(step);
         break;
@@ -470,6 +484,432 @@ class _ListenStepState extends State<_ListenStep> {
             ),
           ),
         _doneButton(context, widget.step),
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 単語の練習(カードをめくる)
+//   表 = 単語(音声つき)→ めくると読み・意味。「Got it」「Not yet」で分ける
+//   Not yet のカードは最後にもう一度出る。全部 Got it になったら終わり
+// -----------------------------------------------------------------------------
+class _PracticeStep extends StatefulWidget {
+  final Map step;
+  const _PracticeStep(this.step);
+  @override
+  State<_PracticeStep> createState() => _PracticeStepState();
+}
+
+class _PracticeStepState extends State<_PracticeStep> {
+  List<VocabItem> queue = [];
+  int total = 0;
+  int known = 0;
+  int round = 1;
+  bool flipped = false;
+  bool meaningFirst = false; // 英語 → 日本語 で練習する
+  final again = <VocabItem>[];
+  bool started = false;
+
+  void _reset(List<VocabItem> words) {
+    queue = List.of(words)..shuffle();
+    total = words.length;
+    known = 0;
+    round = 1;
+    flipped = false;
+    again.clear();
+  }
+
+  void _answer(bool ok) {
+    final v = queue.removeAt(0);
+    if (ok) {
+      known++;
+    } else {
+      again.add(v);
+    }
+    if (queue.isEmpty && again.isNotEmpty) {
+      queue = List.of(again)..shuffle();
+      again.clear();
+      round++;
+    }
+    setState(() => flipped = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final words =
+        context.watch<AppData>().vocabOfLesson('${widget.step['lessonId']}');
+    if (words.isEmpty) {
+      return ListView(padding: const EdgeInsets.all(16), children: [
+        _StepHeader(widget.step),
+        const EmptyMessage(Icons.style_outlined, 'No words yet'),
+      ]);
+    }
+    if (!started) {
+      _reset(words);
+      started = true;
+    }
+
+    // 全部おぼえた
+    if (queue.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const SizedBox(height: 30),
+          const Icon(Icons.celebration_rounded, size: 72, color: kFlame),
+          const SizedBox(height: 12),
+          Text('You know all $total words!',
+              textAlign: TextAlign.center,
+              style:
+                  const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text(round == 1 ? 'Perfect in one round.' : 'It took $round rounds.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey.shade700)),
+          const SizedBox(height: 20),
+          OutlinedButton.icon(
+            onPressed: () => setState(() => _reset(words)),
+            icon: const Icon(Icons.replay),
+            label: const Text('Practice again'),
+          ),
+          _doneButton(context, widget.step),
+        ],
+      );
+    }
+
+    final v = queue.first;
+    final front = meaningFirst ? v.meaning : v.word;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (known == 0 && round == 1) _StepHeader(widget.step),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                  'Round $round · $known / $total known',
+                  style: TextStyle(
+                      color: Colors.grey.shade700,
+                      fontWeight: FontWeight.w600)),
+            ),
+            TextButton.icon(
+              onPressed: () => setState(() {
+                meaningFirst = !meaningFirst;
+                flipped = false;
+              }),
+              icon: const Icon(Icons.swap_horiz_rounded),
+              label: Text(meaningFirst ? 'English → 日本語' : '日本語 → English'),
+            ),
+          ],
+        ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: LinearProgressIndicator(
+            value: total == 0 ? 0 : known / total,
+            minHeight: 8,
+            color: kGreen,
+            backgroundColor: Colors.grey.shade200,
+          ),
+        ),
+        const SizedBox(height: 16),
+        GestureDetector(
+          onTap: () => setState(() => flipped = !flipped),
+          child: Card(
+            color: flipped ? kPrimary.withValues(alpha: 0.06) : null,
+            child: SizedBox(
+              height: 260,
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(front,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 32, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 12),
+                    if (!flipped)
+                      Text('Tap to see the answer',
+                          style: TextStyle(color: Colors.grey.shade600))
+                    else ...[
+                      if (meaningFirst)
+                        Text(v.word,
+                            style: const TextStyle(
+                                fontSize: 26,
+                                fontWeight: FontWeight.w700,
+                                color: kPrimary)),
+                      if (v.reading.isNotEmpty)
+                        Text(v.reading,
+                            style: TextStyle(
+                                fontSize: 18, color: Colors.grey.shade700)),
+                      if (!meaningFirst)
+                        Text(v.meaning,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                                color: kPrimary)),
+                    ],
+                    if (v.audioUrl.isNotEmpty && (flipped || !meaningFirst))
+                      IconButton(
+                        onPressed: () => Sound.playUrl(v.audioUrl),
+                        icon: const Icon(Icons.volume_up_rounded,
+                            color: kTeal, size: 30),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (!flipped)
+          BigButton(
+            text: 'Show the answer',
+            icon: Icons.flip_rounded,
+            onPressed: () => setState(() => flipped = true),
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                      foregroundColor: kOrange,
+                      padding: const EdgeInsets.symmetric(vertical: 16)),
+                  onPressed: () => _answer(false),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Not yet'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: kGreen,
+                      padding: const EdgeInsets.symmetric(vertical: 16)),
+                  onPressed: () => _answer(true),
+                  icon: const Icon(Icons.check_rounded),
+                  label: const Text('Got it'),
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 単語テスト(vocabulary タブの単語から自動で作る4択)
+//   問題の形: 単語 → 意味 / 意味 → 単語 / 音声 → 単語(音声があるとき)
+// -----------------------------------------------------------------------------
+class _WordTestStep extends StatefulWidget {
+  final Map step;
+  const _WordTestStep(this.step);
+  @override
+  State<_WordTestStep> createState() => _WordTestStepState();
+}
+
+class _WordTestStepState extends State<_WordTestStep> {
+  List<Map<String, dynamic>> qs = [];
+  int index = 0;
+  int? selected;
+  bool checked = false;
+  int correct = 0;
+  bool made = false;
+
+  void _make(List<VocabItem> words, List<VocabItem> pool) {
+    final r = List.of(words)..shuffle();
+    qs = [];
+    for (var i = 0; i < r.length; i++) {
+      final v = r[i];
+      // 問題の形を順番に変える
+      final kinds = ['word', 'meaning', if (v.audioUrl.isNotEmpty) 'audio'];
+      final kind = kinds[i % kinds.length];
+      final showWord = kind == 'meaning'; // 選択肢が単語か
+      String label(VocabItem x) => showWord || kind == 'audio'
+          ? x.word
+          : x.meaning;
+      final others = pool
+          .where((x) => x.id != v.id && label(x) != label(v) && label(x).isNotEmpty)
+          .toList()
+        ..shuffle();
+      final seen = <String>{label(v)};
+      final choices = <String>[label(v)];
+      for (final o in others) {
+        if (choices.length >= 4) break;
+        if (seen.add(label(o))) choices.add(label(o));
+      }
+      choices.shuffle();
+      qs.add({
+        'kind': kind,
+        'item': v,
+        'choices': choices,
+        'answer': choices.indexOf(label(v)),
+      });
+    }
+    index = 0;
+    correct = 0;
+    selected = null;
+    checked = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = context.watch<AppData>();
+    final words = data.vocabOfLesson('${widget.step['lessonId']}')
+        .where((v) => v.word.isNotEmpty && v.meaning.isNotEmpty)
+        .toList();
+    if (words.length < 2) {
+      return ListView(padding: const EdgeInsets.all(16), children: [
+        _StepHeader(widget.step),
+        const EmptyMessage(Icons.quiz_outlined, 'Not enough words for a test yet'),
+      ]);
+    }
+    if (!made) {
+      // 選択肢には、ほかの課の単語も使う(この課の単語が少ないとき)
+      final pool = [
+        ...words,
+        ...data.vocab.where((v) =>
+            v.lessonId != '${widget.step['lessonId']}' &&
+            v.word.isNotEmpty &&
+            v.meaning.isNotEmpty),
+      ];
+      _make(words, pool);
+      made = true;
+    }
+
+    if (index >= qs.length) {
+      final best = data.stepProgress('${widget.step['id']}')?['score'];
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const SizedBox(height: 30),
+          Icon(Icons.emoji_events_rounded,
+              size: 72,
+              color: correct == qs.length ? kFlame : Colors.grey.shade500),
+          const SizedBox(height: 12),
+          Text('You got $correct / ${qs.length}',
+              textAlign: TextAlign.center,
+              style:
+                  const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+          if (best != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('Last saved score: $best',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey.shade700)),
+            ),
+          const SizedBox(height: 20),
+          OutlinedButton.icon(
+            onPressed: () => setState(() => made = false),
+            icon: const Icon(Icons.replay),
+            label: const Text('Try again (new order)'),
+          ),
+          _doneButton(context, widget.step,
+              text: 'Save my score', score: correct, total: qs.length),
+        ],
+      );
+    }
+
+    final q = qs[index];
+    final v = q['item'] as VocabItem;
+    final kind = q['kind'] as String;
+    final choices = (q['choices'] as List).cast<String>();
+    final answer = q['answer'] as int;
+
+    Widget prompt;
+    String ask;
+    if (kind == 'audio') {
+      ask = 'Listen. Which word is it?';
+      prompt = Center(
+        child: IconButton.filled(
+          iconSize: 44,
+          style: IconButton.styleFrom(backgroundColor: kTeal),
+          onPressed: () => Sound.playUrl(v.audioUrl),
+          icon: const Icon(Icons.volume_up_rounded),
+        ),
+      );
+    } else if (kind == 'meaning') {
+      ask = 'Which Japanese word means this?';
+      prompt = Text(v.meaning,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800));
+    } else {
+      ask = 'What does this mean?';
+      prompt = Column(children: [
+        Text(v.word,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w800)),
+        if (checked && v.reading.isNotEmpty)
+          Text(v.reading, style: TextStyle(color: Colors.grey.shade700)),
+      ]);
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (index == 0) _StepHeader(widget.step),
+        const SizedBox(height: 8),
+        Text('Question ${index + 1} / ${qs.length}',
+            style: TextStyle(
+                color: Colors.grey.shade600, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        Text(ask, style: const TextStyle(fontSize: 16)),
+        const SizedBox(height: 16),
+        prompt,
+        const SizedBox(height: 18),
+        for (var i = 0; i < choices.length; i++)
+          Card(
+            color: !checked
+                ? (selected == i ? kPrimary.withValues(alpha: 0.12) : null)
+                : (i == answer
+                    ? kGreen.withValues(alpha: 0.18)
+                    : (selected == i ? kRed.withValues(alpha: 0.15) : null)),
+            child: ListTile(
+              title: Text(choices[i], style: const TextStyle(fontSize: 18)),
+              trailing: checked && i == answer
+                  ? const Icon(Icons.check_circle, color: kGreen)
+                  : (checked && selected == i
+                      ? const Icon(Icons.cancel, color: kRed)
+                      : null),
+              onTap: checked ? null : () => setState(() => selected = i),
+            ),
+          ),
+        if (checked)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+                '${v.word}${v.reading.isNotEmpty ? '（${v.reading}）' : ''} = ${v.meaning}',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        const SizedBox(height: 16),
+        if (!checked)
+          BigButton(
+            text: 'Check',
+            icon: Icons.fact_check_outlined,
+            onPressed: () {
+              if (selected == null) {
+                showMessage(context, 'Choose an answer first');
+                return;
+              }
+              setState(() {
+                checked = true;
+                if (selected == answer) correct++;
+              });
+            },
+          )
+        else
+          BigButton(
+            text: index + 1 < qs.length ? 'Next question' : 'See my score',
+            icon: Icons.arrow_forward_rounded,
+            onPressed: () => setState(() {
+              index++;
+              selected = null;
+              checked = false;
+            }),
+          ),
       ],
     );
   }
