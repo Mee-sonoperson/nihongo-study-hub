@@ -14,7 +14,6 @@ import '../app_data.dart';
 import '../helpers.dart';
 import 'assignments_screen.dart';
 import 'flow_screens.dart';
-import 'board_screen.dart';
 import 'notices_screen.dart';
 import 'study_log_sheet.dart';
 
@@ -294,18 +293,6 @@ class LessonDetailScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // ---- 大きなサムネイル(タップで動画を開く)----
-            GestureDetector(
-              onTap: () => _openVideo(context, l),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: _Thumb(l, color,
-                        width: double.infinity, height: 200)),
-              ),
-            ),
-            const SizedBox(height: 14),
             Wrap(spacing: 6, runSpacing: 6, children: [
               Tag(l.category, color: color, icon: categoryIcon(l.category)),
               Tag('${l.minutes} min',
@@ -341,41 +328,23 @@ class LessonDetailScreen extends StatelessWidget {
                           TextStyle(fontSize: 12, color: Colors.grey.shade600)),
               ],
             ),
-            if (until != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: (expired ? kRed : kOrange).withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.timer_outlined,
-                        size: 18, color: expired ? kRed : kOrange),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        expired
-                            ? 'This lesson expired on ${l.availableUntil}'
-                            : 'Available until ${l.availableUntil} (${dueText(until).replaceAll('Due ', '')})',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: expired ? kRed : kOrange),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
             const SizedBox(height: 16),
-            // ---- 1課の流れ(シートの steps タブ)----
-            LessonProgressCard(l),
-            LessonStepsCard(l.id),
-            // ---- クラス掲示板(質問・コメント・録音の共有)----
-            BoardEntryCard(l),
+            // ---- この課でやること(Start → ステップ → 掲示板 → Completed)----
+            LessonPathCard(l),
+            // ---- ここから下は授業の情報(動画・説明・資料)----
+            const SectionTitle('Lesson video'),
+            // ---- 大きなサムネイル(タップで動画を開く)----
+            GestureDetector(
+              onTap: () => _openVideo(context, l),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: _Thumb(l, color,
+                        width: double.infinity, height: 200)),
+              ),
+            ),
+            const SizedBox(height: 10),
             BigButton(
               text: 'Watch video',
               icon: Icons.play_arrow_rounded,

@@ -25,6 +25,7 @@ import '../app_data.dart';
 import '../helpers.dart';
 import 'essay_screen.dart';
 import 'map_screen.dart' show LearningMapScreen;
+import 'board_screen.dart' show BoardScreen, boardDefaultPrompt, boardModeIcon;
 
 // -----------------------------------------------------------------------------
 // 共通の小さな道具
@@ -1312,5 +1313,444 @@ class ExampleImages extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+
+// =============================================================================
+// Lesson path - 1課でやることを、最初から最後まで1本の道順で見せる
+//   ▶ Start → 1〜7 のステップ → Class board → 🏁 Completed
+//   Start の前でも全部の項目と説明が見える(鍵マーク付き)
+// =============================================================================
+enum _PathState { done, next, todo, locked }
+
+class LessonPathCard extends StatelessWidget {
+  final Lesson lesson;
+  const LessonPathCard(this.lesson, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final data = context.watch<AppData>();
+    final l = lesson;
+    final steps = data.stepsFor(l.id);
+    final started = data.lessonStarted(l.id);
+    final completed = data.lessonCompleted(l.id);
+    final ready = data.lessonReadyToComplete(l.id);
+    final boardReq = l.boardMode != 'free';
+    final boardOk = data.boardDone(l.id);
+    final rec = data.lessonRecord(l.id);
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    final notYet =
+        l.publishedAt.isNotEmpty && today.compareTo(l.publishedAt) < 0;
+    final overdue =
+        l.availableUntil.isNotEmpty && today.compareTo(l.availableUntil) > 0;
+    final period = (l.publishedAt.isEmpty && l.availableUntil.isEmpty)
+        ? 'Any time'
+        : '${l.publishedAt.isEmpty ? '…' : l.publishedAt}  →  ${l.availableUntil.isEmpty ? '…' : l.availableUntil}';
+    final sent = rec == null ||
+        ((!started || rec['startSent'] == true) &&
+            (!completed || rec['completeSent'] == true));
+
+    // 次にやる項目
+    String next = '';
+    if (!started) {
+      next = 'start';
+    } else {
+      final i = steps.indexWhere((s) => !data.isStepDone(s));
+      if (i >= 0) {
+        next = '${steps[i]['id']}';
+      } else if (boardReq && !boardOk) {
+        next = 'board';
+      } else if (!completed) {
+        next = 'finish';
+      }
+    }
+    final total = steps.length + 2 + (boardReq ? 1 : 0);
+    final done = (started ? 1 : 0) +
+        steps.where(data.isStepDone).length +
+        (boardReq && boardOk ? 1 : 0) +
+        (completed ? 1 : 0);
+
+    _PathState stateOf(String key, bool isDone) {
+      if (isDone) return _PathState.done;
+      if (key == next) return _PathState.next;
+      return started ? _PathState.todo : _PathState.locked;
+    }
+
+    final rows = <Widget>[];
+
+    // ▶ Start
+    rows.add(_PathRow(
+      badge: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
+      state: started ? _PathState.done : _PathState.next,
+      title: 'Start',
+      subtitle: started
+          ? 'Started on ${rec?['startedAt'] ?? ''}'
+          : notYet
+              ? 'You can start on ${l.publishedAt}.'
+              : 'Tap Start to begin. Your teacher will see the date.',
+      first: true,
+      action: started
+          ? null
+          : FilledButton.icon(
+              onPressed: () => pressStartLesson(context, l),
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: const Text('Start'),
+            ),
+    ));
+
+    // 1〜7 のステップ
+    for (var i = 0; i < steps.length; i++) {
+      final st = steps[i];
+      final type = '${st['type']}';
+      final isDone = data.isStepDone(st);
+      final prog = data.stepProgress('${st['id']}');
+      final instr = '${st['instructions'] ?? ''}'.trim();
+      rows.add(_PathRow(
+        number: i + 1,
+        state: stateOf('${st['id']}', isDone),
+        title: '${st['title']}',
+        kindIcon: stepIcon(type),
+        kindLabel: stepTypeLabel(type),
+        subtitle: instr,
+        extra: prog?['score'] != null
+            ? 'Score: ${prog!['score']} / ${prog['total'] ?? '?'}'
+            : null,
+        onTap: () => openStep(context, st),
+      ));
+    }
+
+    // Class board
+    final prompt = l.boardPrompt.isNotEmpty
+        ? l.boardPrompt
+        : (boardReq
+            ? boardDefaultPrompt(l.boardMode)
+            : 'Optional: ask questions, comment, or share a recording.');
+    rows.add(_PathRow(
+      number: boardReq ? steps.length + 1 : null,
+      badge: boardReq
+          ? null
+          : Icon(boardModeIcon(l.boardMode), color: Colors.white, size: 18),
+      state: boardReq
+          ? stateOf('board', boardOk)
+          : (boardOk ? _PathState.done : _PathState.todo),
+      title: 'Class board',
+      kindIcon: boardModeIcon(l.boardMode),
+      kindLabel: boardReq ? 'With your class' : 'Optional',
+      subtitle: prompt,
+      onTap: () {
+        if (!started) {
+          showMessage(context, 'Press "Start" at the top of the lesson first.');
+          return;
+        }
+        Navigator.push(
+            context, MaterialPageRoute(builder: (_) => BoardScreen(l)));
+      },
+    ));
+
+    // 🏁 Completed
+    String finishText;
+    if (completed) {
+      finishText = data.lessonOnTime(l)
+          ? 'Completed on ${rec?['completedAt']}  (on time)'
+          : 'Completed on ${rec?['completedAt']}  (late)';
+    } else if (ready && started) {
+      finishText = 'All done! Tap Completed to tell your teacher.';
+    } else {
+      finishText = 'Finish everything above, then tap Completed.';
+    }
+    rows.add(_PathRow(
+      badge: const Icon(Icons.flag_rounded, color: Colors.white, size: 18),
+      state: completed
+          ? _PathState.done
+          : (next == 'finish' ? _PathState.next : (started ? _PathState.todo : _PathState.locked)),
+      title: 'Completed',
+      subtitle: finishText,
+      last: true,
+      action: (started && !completed)
+          ? FilledButton.icon(
+              style: FilledButton.styleFrom(
+                  backgroundColor: ready ? kGreen : Colors.grey),
+              onPressed: () => pressCompleteLesson(context, l),
+              icon: const Icon(Icons.flag_rounded),
+              label: const Text('Completed'),
+            )
+          : null,
+    ));
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.route_rounded, color: kPrimary),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text('Lesson path',
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800)),
+                  ),
+                  Text('$done / $total',
+                      style: TextStyle(
+                          color: Colors.grey.shade700,
+                          fontWeight: FontWeight.w700)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: total == 0 ? 0 : done / total,
+                  minHeight: 8,
+                  color: kGreen,
+                  backgroundColor: Colors.grey.shade200,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Icon(Icons.date_range_rounded,
+                      size: 18, color: Colors.grey.shade700),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('Study period: $period',
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                  if (overdue && !completed) const Tag('Overdue', color: kRed),
+                ],
+              ),
+              if (!sent && data.recordUrl.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                      'Not sent to your teacher yet. It will be sent when you are online.',
+                      style: TextStyle(
+                          fontSize: 12, color: Colors.grey.shade600)),
+                ),
+              const SizedBox(height: 12),
+              ...rows,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PathRow extends StatelessWidget {
+  final int? number;
+  final Widget? badge;
+  final _PathState state;
+  final String title;
+  final String subtitle;
+  final IconData? kindIcon;
+  final String? kindLabel;
+  final String? extra;
+  final Widget? action;
+  final VoidCallback? onTap;
+  final bool first;
+  final bool last;
+  const _PathRow({
+    this.number,
+    this.badge,
+    required this.state,
+    required this.title,
+    this.subtitle = '',
+    this.kindIcon,
+    this.kindLabel,
+    this.extra,
+    this.action,
+    this.onTap,
+    this.first = false,
+    this.last = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isNext = state == _PathState.next;
+    final color = switch (state) {
+      _PathState.done => kGreen,
+      _PathState.next => kPrimary,
+      _ => Colors.grey.shade400,
+    };
+    Widget circle = CircleAvatar(
+      radius: 17,
+      backgroundColor: color,
+      child: state == _PathState.done
+          ? const Icon(Icons.check, color: Colors.white, size: 20)
+          : state == _PathState.locked && number != null
+              ? const Icon(Icons.lock_outline, color: Colors.white, size: 16)
+              : (badge ??
+                  Text('${number ?? ''}',
+                      style: const TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.w800))),
+    );
+    final line = Colors.grey.shade300;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              width: 40,
+              child: Column(
+                children: [
+                  Container(
+                      width: 3, height: 8, color: first ? Colors.transparent : line),
+                  circle,
+                  Expanded(
+                      child: Container(
+                          width: 3,
+                          color: last ? Colors.transparent : line)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Container(
+                margin: const EdgeInsets.only(top: 4, bottom: 10),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: isNext ? kPrimary.withValues(alpha: 0.07) : null,
+                  borderRadius: BorderRadius.circular(12),
+                  border: isNext
+                      ? Border.all(color: kPrimary.withValues(alpha: 0.4))
+                      : null,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(title,
+                              style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: state == _PathState.locked
+                                      ? Colors.grey.shade700
+                                      : null)),
+                        ),
+                        if (isNext) const Tag('Next', color: kPrimary),
+                        if (onTap != null && !isNext)
+                          Icon(Icons.chevron_right, color: Colors.grey.shade500),
+                      ],
+                    ),
+                    if (kindLabel != null) ...[
+                      const SizedBox(height: 2),
+                      Row(children: [
+                        if (kindIcon != null)
+                          Icon(kindIcon, size: 14, color: Colors.grey.shade600),
+                        const SizedBox(width: 4),
+                        Text(kindLabel!,
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey.shade600)),
+                        if (extra != null) ...[
+                          const SizedBox(width: 8),
+                          Text(extra!,
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  color: kGreen,
+                                  fontWeight: FontWeight.w700)),
+                        ],
+                      ]),
+                    ],
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(subtitle,
+                          style: TextStyle(
+                              fontSize: 13,
+                              height: 1.4,
+                              color: Colors.grey.shade800)),
+                    ],
+                    if (action != null) ...[
+                      const SizedBox(height: 8),
+                      action!,
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Start を押したとき
+void pressStartLesson(BuildContext context, Lesson l) {
+  final data = context.read<AppData>();
+  final today = DateTime.now().toIso8601String().substring(0, 10);
+  if (l.publishedAt.isNotEmpty && today.compareTo(l.publishedAt) < 0) {
+    showMessage(context, 'You can start on ${l.publishedAt}.');
+    return;
+  }
+  if (data.studentId.isEmpty) {
+    showMessage(context, 'Please log in first.');
+    return;
+  }
+  data.startLesson(l);
+}
+
+/// Completed を押したとき
+Future<void> pressCompleteLesson(BuildContext context, Lesson l) async {
+  final data = context.read<AppData>();
+  if (!data.lessonReadyToComplete(l.id)) {
+    showMessage(context,
+        data.boardRequired(l.id) && !data.boardDone(l.id)
+            ? 'Finish all the steps and write on the Class board first.'
+            : 'Finish all the steps and homework first.');
+    return;
+  }
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Finish this lesson?'),
+      content: const Text(
+          'Your teacher will see that you completed this lesson.'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel')),
+        FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Completed')),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  await data.completeLesson(l);
+  if (!context.mounted) return;
+  final goMap = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Lesson complete! 🎉'),
+      content: Text(data.lessonOnTime(l)
+          ? 'Great job. You finished this lesson on time. Your teacher can see it.'
+          : 'You finished this lesson. Your teacher can see it.'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Close')),
+        FilledButton.icon(
+          onPressed: () => Navigator.pop(ctx, true),
+          icon: const Icon(Icons.map_rounded),
+          label: const Text('My learning map'),
+        ),
+      ],
+    ),
+  );
+  if (goMap == true && context.mounted) {
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const LearningMapScreen()));
   }
 }

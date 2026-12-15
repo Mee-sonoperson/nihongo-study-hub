@@ -6,13 +6,62 @@
 //   ・返信(Reply)ができる。先生の投稿には「Teacher」の印が付く
 //   ・見られるのはログインした履修者だけ。名前はニックネームで表示
 //   ・先生は投稿を非表示にできる。学生は自分の投稿を消せる
+//   ・Lesson ごとに使い方を変えられる(教材入力シート lessons の boardMode / boardPrompt)
+//       free     : 質問・コメント・録音、どれでも
+//       write    : 動画の感想などを書く(コメントだけ)
+//       speak    : 掲示板の中で録音して投稿する
+//       question : 先生の質問を一番上に固定し、学生はコメントで答える
 // =============================================================================
 
+import 'dart:typed_data';
+import 'package:cross_file/cross_file.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:record/record.dart';
 import '../app_data.dart';
 import '../helpers.dart';
 import 'flow_screens.dart' show Sound;
+
+/// モードごとの決まった説明(boardPrompt が空のときに使う)
+String boardDefaultPrompt(String mode) {
+  switch (mode) {
+    case 'write':
+      return 'Watch the video and write what you thought or noticed.';
+    case 'speak':
+      return 'Watch the video, then talk about it. Record your voice and share it with your class.';
+    case 'question':
+      return "Answer your teacher's question in the comments.";
+    default:
+      return '';
+  }
+}
+
+String boardModeLabel(String mode) {
+  switch (mode) {
+    case 'write':
+      return 'Write';
+    case 'speak':
+      return 'Speak';
+    case 'question':
+      return "Teacher's question";
+    default:
+      return 'Free';
+  }
+}
+
+IconData boardModeIcon(String mode) {
+  switch (mode) {
+    case 'write':
+      return Icons.edit_note_rounded;
+    case 'speak':
+      return Icons.record_voice_over_rounded;
+    case 'question':
+      return Icons.quiz_rounded;
+    default:
+      return Icons.forum_rounded;
+  }
+}
 
 /// Lesson 画面に出す「Class board」への入口
 class BoardEntryCard extends StatelessWidget {
@@ -28,8 +77,15 @@ class BoardEntryCard extends StatelessWidget {
           leading: const IconBox(Icons.forum_rounded, color: kSecondary),
           title: const Text('Class board',
               style: TextStyle(fontWeight: FontWeight.w800)),
-          subtitle: const Text(
-              'Ask questions about the video, comment, and listen to classmates\' recordings'),
+          subtitle: Text(
+            lesson.boardPrompt.isNotEmpty
+                ? '${boardModeLabel(lesson.boardMode)}: ${lesson.boardPrompt}'
+                : lesson.boardMode == 'free'
+                    ? 'Ask questions about the video, comment, and listen to classmates\' recordings'
+                    : boardDefaultPrompt(lesson.boardMode),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => BoardScreen(lesson))),
@@ -56,9 +112,23 @@ class _BoardScreenState extends State<BoardScreen> {
   String playing = '';
   final textCtrl = TextEditingController();
 
+  // speak モード: 掲示板の中で録音する
+  final _recorder = AudioRecorder();
+  bool recording = false;
+  String recPath = '';
+  Uint8List? recBytes;
+  bool recPlaying = false;
+
+  String get mode => widget.lesson.boardMode;
+
+  /// 学生がこの Lesson で新しく書ける種類(先生はいつでも全部)
+  bool get _isTeacher =>
+      Provider.of<AppData>(context, listen: false).role == 'teacher';
+
   @override
   void initState() {
     super.initState();
+    if (mode == 'write' || mode == 'question') kind = 'comment';
     _load();
     WidgetsBinding.instance.addPostFrameCallback((_) => _askNickname());
   }
@@ -66,6 +136,7 @@ class _BoardScreenState extends State<BoardScreen> {
   @override
   void dispose() {
     textCtrl.dispose();
+    _recorder.dispose();
     Sound.stop();
     super.dispose();
   }
@@ -264,6 +335,84 @@ class _BoardScreenState extends State<BoardScreen> {
     }
   }
 
+  // ---- speak モードの録音 ----
+  Future<void> _startRec() async {
+    if (!await _recorder.hasPermission()) {
+      if (mounted) showMessage(context, 'Microphone permission is needed');
+      return;
+    }
+    await Sound.stop();
+    await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc),
+        path: 'board_${widget.lesson.id}.m4a');
+    setState(() {
+      recording = true;
+      recBytes = null;
+      recPath = '';
+    });
+  }
+
+  Future<void> _stopRec() async {
+    final path = await _recorder.stop();
+    Uint8List? bytes;
+    if (path != null) {
+      try {
+        bytes = await XFile(path).readAsBytes();
+      } catch (e) {
+        debugPrint('read board recording error: $e');
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      recording = false;
+      recPath = path ?? '';
+      recBytes = bytes;
+    });
+    if (bytes == null) showMessage(context, 'Could not record. Please try again.');
+  }
+
+  Future<void> _listenRec() async {
+    if (recPath.isEmpty) return;
+    setState(() => recPlaying = true);
+    await Sound.playRecording(recPath);
+    if (mounted) setState(() => recPlaying = false);
+  }
+
+  Future<void> _postRecording() async {
+    final bytes = recBytes;
+    if (bytes == null) return;
+    final data = context.read<AppData>();
+    setState(() => posting = true);
+    final sid = data.studentId.replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '_');
+    final ext = recPath.endsWith('.m4a') && !kIsWeb ? 'm4a' : 'webm';
+    final subId = await data.addSubmission(
+      assignmentId: '',
+      title: 'Class board: ${widget.lesson.title}',
+      fileName:
+          '${sid.isEmpty ? '' : '${sid}_'}board_${widget.lesson.id}_${DateTime.now().millisecondsSinceEpoch}.$ext',
+      bytes: bytes,
+      note: 'Shared on the class board',
+    );
+    final err = await data.boardPost(
+      lessonId: widget.lesson.id,
+      kind: 'recording',
+      text: textCtrl.text.trim(),
+      submissionId: subId,
+    );
+    if (!mounted) return;
+    setState(() => posting = false);
+    if (err != null) {
+      showMessage(context, err);
+      return;
+    }
+    textCtrl.clear();
+    setState(() {
+      recBytes = null;
+      recPath = '';
+    });
+    showMessage(context, 'Shared with your class');
+    _load();
+  }
+
   Future<void> _play(Map post) async {
     final id = '${post['id']}';
     if (playing == id) {
@@ -308,6 +457,129 @@ class _BoardScreenState extends State<BoardScreen> {
     if (ok) _load();
   }
 
+  String get _promptText => widget.lesson.boardPrompt.isNotEmpty
+      ? widget.lesson.boardPrompt
+      : boardDefaultPrompt(mode);
+
+  String get _hint {
+    if (_isTeacher && kind == 'question') return 'Ask your students a question';
+    switch (mode) {
+      case 'write':
+        return 'Write your thoughts about the video';
+      case 'question':
+        return 'Write your answer or comment';
+      default:
+        return kind == 'question'
+            ? 'What was difficult in the video?'
+            : 'Share what you learned or noticed';
+    }
+  }
+
+  Widget _promptCard() {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      color: scheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(boardModeIcon(mode), color: scheme.onPrimaryContainer),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                      mode == 'question'
+                          ? "Teacher's question"
+                          : 'Task from your teacher',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: scheme.onPrimaryContainer)),
+                  const SizedBox(height: 6),
+                  Text(_promptText,
+                      style: TextStyle(
+                          fontSize: 16, color: scheme.onPrimaryContainer)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _speakComposer() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                style: recording
+                    ? FilledButton.styleFrom(backgroundColor: kRed)
+                    : null,
+                onPressed: posting ? null : (recording ? _stopRec : _startRec),
+                icon: Icon(recording ? Icons.stop_rounded : Icons.mic_rounded),
+                label: Text(recording
+                    ? 'Stop'
+                    : recBytes == null
+                        ? 'Record'
+                        : 'Record again'),
+              ),
+            ),
+            if (recBytes != null && !recording) ...[
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: recPlaying ? null : _listenRec,
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Listen'),
+              ),
+            ],
+          ],
+        ),
+        if (recording)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('Recording… tap Stop when you finish.',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: textCtrl,
+          maxLength: 300,
+          decoration: const InputDecoration(
+              hintText: 'Message (optional): e.g. Please check my rhythm!'),
+        ),
+        Row(
+          children: [
+            TextButton.icon(
+              onPressed: posting || recording ? null : _shareRecording,
+              icon: const Icon(Icons.library_music_outlined),
+              label: const Text('Choose a saved recording'),
+            ),
+            const Spacer(),
+            FilledButton.icon(
+              onPressed: recBytes == null || posting || recording
+                  ? null
+                  : _postRecording,
+              icon: posting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.campaign_rounded),
+              label: const Text('Share'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = context.watch<AppData>();
@@ -339,13 +611,18 @@ class _BoardScreenState extends State<BoardScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
             children: [
+              // ---- 先生からの課題・質問(一番上に固定) ----
+              if (_promptText.isNotEmpty) _promptCard(),
               // ---- 書く ----
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
-                  child: Column(
+                  child: (mode == 'speak' && !_isTeacher)
+                      ? _speakComposer()
+                      : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (_isTeacher || mode == 'free')
                       Wrap(spacing: 8, children: [
                         ChoiceChip(
                           label: const Text('Question'),
@@ -367,13 +644,12 @@ class _BoardScreenState extends State<BoardScreen> {
                         maxLines: 5,
                         maxLength: 1000,
                         decoration: InputDecoration(
-                          hintText: kind == 'question'
-                              ? 'What was difficult in the video?'
-                              : 'Share what you learned or noticed',
+                          hintText: _hint,
                         ),
                       ),
                       Row(
                         children: [
+                          if (_isTeacher || mode == 'free')
                           TextButton.icon(
                             onPressed: posting ? null : _shareRecording,
                             icon: const Icon(Icons.mic_rounded),
@@ -408,8 +684,13 @@ class _BoardScreenState extends State<BoardScreen> {
               else if (error.isNotEmpty)
                 EmptyMessage(Icons.cloud_off_rounded, error)
               else if (top.isEmpty)
-                const EmptyMessage(Icons.forum_outlined,
-                    'No posts yet. Be the first to ask a question!')
+                EmptyMessage(
+                    Icons.forum_outlined,
+                    mode == 'speak'
+                        ? 'No recordings yet. Be the first to share!'
+                        : mode == 'free'
+                            ? 'No posts yet. Be the first to ask a question!'
+                            : 'No posts yet. Be the first to write!')
               else
                 for (final p in top)
                   _PostCard(

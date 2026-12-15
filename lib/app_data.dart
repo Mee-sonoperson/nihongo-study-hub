@@ -42,6 +42,8 @@ class Lesson {
   String publishedAt; // 公開日 "2026-11-25"
   String availableUntil; // 視聴期限 "2026-12-09"(空文字なら無期限)
   List<Map<String, String>> materials; // 授業資料: [{"title": "Slides", "url": "https://..."}]
+  String boardMode; // 掲示板の使い方: free / write / speak / question
+  String boardPrompt; // 掲示板の一番上に出す先生の課題文・質問
   // ↓ 学習者側の状態(管理者は触らない)
   double progress; // 0.0〜1.0 視聴進捗
   bool watched; // 視聴済み?
@@ -58,6 +60,8 @@ class Lesson {
     this.publishedAt = '',
     this.availableUntil = '',
     this.materials = const [],
+    this.boardMode = 'free',
+    this.boardPrompt = '',
     this.progress = 0,
     this.watched = false,
   });
@@ -74,6 +78,8 @@ class Lesson {
     'publishedAt': publishedAt,
     'availableUntil': availableUntil,
     'materials': materials,
+    'boardMode': boardMode,
+    'boardPrompt': boardPrompt,
     'progress': progress,
     'watched': watched,
   };
@@ -95,9 +101,16 @@ class Lesson {
               'url': '${e['url'] ?? ''}',
             })
         .toList(),
+    boardMode: _boardMode('${m['boardMode'] ?? ''}'),
+    boardPrompt: '${m['boardPrompt'] ?? ''}'.trim(),
     progress: (m['progress'] as num?)?.toDouble() ?? 0,
     watched: m['watched'] == true,
   );
+
+  static String _boardMode(String v) {
+    final t = v.trim().toLowerCase();
+    return const ['write', 'speak', 'question'].contains(t) ? t : 'free';
+  }
 }
 
 /// 宿題・テスト
@@ -909,7 +922,7 @@ class AppData extends ChangeNotifier {
       submissions.where((s) => s.assignmentId == assignmentId).toList();
 
   /// ファイルを提出(保存)する。課題に紐づく場合は自動で「提出済み」にする。
-  Future<void> addSubmission({
+  Future<String> addSubmission({
     required String assignmentId,
     required String title,
     required String fileName,
@@ -938,6 +951,7 @@ class AppData extends ChangeNotifier {
     }
     _reload();
     notifyListeners();
+    return sub.id;
   }
 
   Future<void> updateSubmissionNote(Submission s, String note) async {
@@ -1118,7 +1132,17 @@ class AppData extends ChangeNotifier {
       '${lessonRecord(lessonId)?['completedAt'] ?? ''}'.isNotEmpty;
 
   /// Completed を押せるか: ステップ(無ければ関連する課題)がすべて終わっている
+  /// 掲示板に書いたか(boardMode が free 以外の Lesson では Completed の条件)
+  bool boardDone(String lessonId) {
+    final p = _progressBox.get('board_$lessonId');
+    return p is Map && p['done'] == true;
+  }
+
+  bool boardRequired(String lessonId) =>
+      (lesson(lessonId)?.boardMode ?? 'free') != 'free';
+
   bool lessonReadyToComplete(String lessonId) {
+    if (boardRequired(lessonId) && !boardDone(lessonId)) return false;
     final st = stepsFor(lessonId);
     if (st.isNotEmpty) return st.every(isStepDone);
     final tasks = assignments.where((a) => a.relatedLessonId == lessonId);
@@ -1636,6 +1660,7 @@ class AppData extends ChangeNotifier {
     });
     if (res == null) return 'Could not connect. Check your internet.';
     if (res['ok'] != true) return '${res['error'] ?? 'Could not post'}';
+    if (lessonId.isNotEmpty) await completeStep('board_$lessonId');
     return null;
   }
 
